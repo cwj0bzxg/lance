@@ -7108,6 +7108,106 @@ async fn assert_ivf_hnsw_rq_search(dataset: &Dataset, query: &dyn Array, nlist: 
     }
 }
 
+#[cfg(feature = "pipnn")]
+#[rstest]
+#[case::flat(IndexType::IvfHnswFlat, 0)]
+#[case::binary(IndexType::IvfHnswFlat, 1)]
+#[case::sq(IndexType::IvfHnswSq, 8)]
+#[case::pq4(IndexType::IvfHnswPq, 4)]
+#[case::pq8(IndexType::IvfHnswPq, 8)]
+#[case::rq1(IndexType::IvfHnswRq, 1)]
+#[case::rq5(IndexType::IvfHnswRq, 5)]
+#[case::rq9(IndexType::IvfHnswRq, 9)]
+#[tokio::test]
+async fn test_pipnn_lifecycle(#[case] kind: IndexType, #[case] bits: usize) {
+    let _ = env_logger::try_init();
+    const NAME: &str = "pipnn";
+    let binary = kind == IndexType::IvfHnswFlat && bits == 1;
+    let (batch, schema) = if binary {
+        generate_batch::<UInt8Type>(320, None, 0..255, false)
+    } else {
+        make_seeded_vector_batch(320)
+    };
+    // Query an appended row so an old segment alone cannot cover the fixture.
+    let vectors = Arc::new(batch["vector"].as_fixed_size_list().slice(256, 64));
+    let mut dataset = Dataset::write(
+        RecordBatchIterator::new(vec![Ok(batch.slice(0, 256))], schema.clone()),
+        "memory://",
+        None,
+    )
+    .await
+    .unwrap();
+
+    let metric = if binary {
+        DistanceType::Hamming
+    } else {
+        DistanceType::L2
+    };
+    let h = lightweight_hnsw_params().max_level(1);
+    assert!(!HNSW::reuse_graphs(&h));
+    let ivf = IvfBuildParams::new(2);
+    let params = match kind {
+        IndexType::IvfHnswFlat => VectorIndexParams::ivf_hnsw(metric, ivf, h),
+        IndexType::IvfHnswSq => {
+            VectorIndexParams::with_ivf_hnsw_sq_params(metric, ivf, h, SQBuildParams::default())
+        }
+        IndexType::IvfHnswPq => VectorIndexParams::with_ivf_hnsw_pq_params(
+            metric,
+            ivf,
+            h,
+            lightweight_pq_params_with_bits(bits),
+        ),
+        IndexType::IvfHnswRq => VectorIndexParams::with_ivf_hnsw_rq_params(
+            metric,
+            ivf,
+            h,
+            RQBuildParams::with_rotation_type(bits as u8, RQRotationType::Fast),
+        ),
+        _ => unreachable!(),
+    };
+    dataset
+        .create_index(&["vector"], kind, Some(NAME.into()), &params, true)
+        .await
+        .unwrap();
+    let mut previous = dataset.load_indices_by_name(NAME).await.unwrap()[0].uuid;
+    dataset
+        .append(
+            RecordBatchIterator::new(vec![Ok(batch.slice(256, 64))], schema),
+            None,
+        )
+        .await
+        .unwrap();
+    for (options, count) in [
+        (OptimizeOptions::append(), 2),
+        (OptimizeOptions::merge(10), 1),
+        (OptimizeOptions::retrain(), 1),
+    ] {
+        dataset.optimize_indices(&options).await.unwrap();
+        let stats: serde_json::Value =
+            serde_json::from_str(&dataset.index_statistics(NAME).await.unwrap()).unwrap();
+        let segments = stats["indices"].as_array().unwrap();
+        assert_eq!(segments.len(), count);
+        let mut rows = 0;
+        for segment in segments {
+            assert_eq!(segment["sub_index"]["params"]["max_level"], 1);
+            for part in segment["partitions"].as_array().unwrap() {
+                rows += part["size"].as_u64().unwrap();
+            }
+        }
+        assert_eq!(rows, 320);
+        let indices = dataset.load_indices_by_name(NAME).await.unwrap();
+        assert_eq!(indices.iter().any(|s| s.uuid == previous), count == 2);
+        previous = indices[0].uuid;
+        if binary {
+            test_recall::<UInt8Type>(params.clone(), 2, 0.5, "vector", &dataset, vectors.clone())
+                .await;
+        } else {
+            test_recall::<Float32Type>(params.clone(), 2, 0.5, "vector", &dataset, vectors.clone())
+                .await;
+        }
+    }
+}
+
 #[tokio::test]
 async fn test_ivf_hnsw_rq_stable_row_ids_lifecycle() {
     const INDEX_NAME: &str = "ivf_hnsw_rq_stable";

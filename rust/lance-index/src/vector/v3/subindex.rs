@@ -23,6 +23,11 @@ pub trait IvfSubIndex: Send + Sync + Debug + DeepSizeOf {
     type QueryParams: Send + Sync + for<'a> From<&'a Query>;
     type BuildParams: Clone + Send + Sync;
 
+    /// Whether merging segments can reuse old HNSW edges instead of rebuilding.
+    fn reuse_graphs(_params: &Self::BuildParams) -> bool {
+        false
+    }
+
     /// Serialize per-partition metadata for a partition the build left empty.
     ///
     /// Most sub-indexes store no per-partition rows and return `None`, which

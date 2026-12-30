@@ -163,6 +163,7 @@ name = "memory_components"
 required-features = ["metrics"]
 
 [features]
+pipnn = ["lance-index/pipnn"]
 default = ["aws", "azure", "gcp", "oss", "huggingface", "tencent", "tos", "goosefs", "geo"]
 backtrace = ["lance-core/backtrace"]
 fp16kernels = ["lance-linalg/fp16kernels"]

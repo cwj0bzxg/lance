@@ -19,6 +19,8 @@ pub mod builder;
 pub mod index;
 pub mod merge;
 pub mod online;
+#[cfg(feature = "pipnn")]
+mod pipnn;
 pub mod remap;
 
 pub use builder::HNSW;

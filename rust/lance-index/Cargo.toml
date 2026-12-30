@@ -37,6 +37,9 @@ datafusion-functions-nested.workspace = true
 datafusion-physical-expr.workspace = true
 datafusion-physical-plan.workspace = true
 dirs.workspace = true
+diskann = { version = "0.64", features = ["pipnn"], optional = true }
+diskann-utils = { version = "0.64", optional = true }
+diskann-vector = { version = "0.64", optional = true }
 nalgebra.workspace = true
 fst.workspace = true
 futures.workspace = true
@@ -106,6 +109,7 @@ chrono.workspace = true
 url.workspace = true
 
 [features]
+pipnn = ["dep:diskann", "dep:diskann-utils", "dep:diskann-vector"]
 # Retained for compatibility; protobuf sources are now checked in.
 protoc = []
 jieba-rs = ["tokenizer-jieba"]

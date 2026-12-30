@@ -757,6 +757,7 @@ async fn write_partitions<S: IvfSubIndex + 'static, Q: Quantization + 'static>(
     let params = options.sub_index_params.clone().ok_or_else(|| {
         Error::invalid_input("sub index params not set before building partition")
     })?;
+    let reuse_graphs = S::reuse_graphs(&params);
     let build_partition = build_partition_fn::<S, Q>(
         options.distance_type,
         quantizer.clone(),
@@ -817,7 +818,7 @@ async fn write_partitions<S: IvfSubIndex + 'static, Q: Quantization + 'static>(
         let sources = Arc::new(existing_sources);
         let reassign_ids = Arc::new(reassign_ids);
         let reader = reader.clone();
-        let reuse_graphs = S::name() == HNSW::name()
+        let reuse_graphs = reuse_graphs
             && Q::quantization_type() != QuantizationType::Rabit
             && !options.optimize_options.as_ref().is_some_and(|o| o.retrain);
         let old_partition_ids = Arc::new(old_partition_ids.to_vec());

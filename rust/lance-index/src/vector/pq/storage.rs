@@ -933,6 +933,29 @@ impl QuantizerStorage for ProductQuantizationStorage {
 }
 
 impl VectorStore for ProductQuantizationStorage {
+    #[cfg(feature = "pipnn")]
+    fn pipnn_values(&self) -> Result<ArrayRef> {
+        let book = crate::vector::canonical::array_to_f32_vec(self.codebook().values().as_ref())?;
+        let meta = &self.metadata;
+        let mut rows = Vec::with_capacity(self.len() * meta.dimension);
+        for id in 0..self.len() {
+            let codes = get_pq_code(
+                self.pq_code.values(),
+                meta.nbits,
+                meta.num_sub_vectors,
+                id as u32,
+            );
+            rows.extend(get_centroids(
+                &book,
+                meta.nbits,
+                meta.num_sub_vectors,
+                meta.dimension,
+                codes,
+            ));
+        }
+        Ok(Arc::new(arrow_array::Float32Array::from(rows)))
+    }
+
     type DistanceCalculator<'a> = PQDistCalculator;
 
     fn to_batches(&self) -> Result<impl Iterator<Item = RecordBatch>> {
@@ -2340,7 +2363,7 @@ fn get_pq_code(
         .exact_size(num_bytes)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "pipnn"))]
 fn get_centroids<T: Clone>(
     codebook: &[T],
     num_bits: u32,
@@ -2369,7 +2392,7 @@ fn get_centroids<T: Clone>(
     centroids
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "pipnn"))]
 fn get_centroids_4bit<T: Clone>(
     codebook: &[T],
     num_sub_vectors: usize,

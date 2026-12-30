@@ -859,6 +859,15 @@ pub trait VectorStore: Send + Sync + Sized + Clone {
         None
     }
 
+    /// Contiguous scalar values in storage order for a PiPNN build.
+    /// Quantizers may return byte codes for L2, or reconstruct floating point rows.
+    #[cfg(feature = "pipnn")]
+    fn pipnn_values(&self) -> Result<ArrayRef> {
+        self.canonical_flat_vectors()
+            .map(|v| v.values().clone())
+            .ok_or_else(|| Error::not_supported("PiPNN requires dense graph inputs"))
+    }
+
     /// Append Raw [RecordBatch] into the Storage.
     /// The storage implement will perform quantization if necessary.
     fn append_batch(&self, batch: RecordBatch, vector_column: &str) -> Result<Self>;

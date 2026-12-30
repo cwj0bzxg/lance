@@ -455,6 +455,27 @@ impl QuantizerStorage for ScalarQuantizationStorage {
 }
 
 impl VectorStore for ScalarQuantizationStorage {
+    #[cfg(feature = "pipnn")]
+    fn pipnn_values(&self) -> Result<ArrayRef> {
+        let codes = || {
+            self.chunks
+                .iter()
+                .flat_map(|chunk| chunk.sq_codes.values().iter().copied())
+        };
+        if self.distance_type == DistanceType::L2 {
+            // A common offset and positive scale preserve L2 neighbor order.
+            if let [chunk] = self.chunks.as_slice() {
+                return Ok(Arc::new(chunk.sq_codes.clone()));
+            }
+            return Ok(Arc::new(UInt8Array::from_iter_values(codes())));
+        }
+        let bounds = self.quantizer.bounds();
+        let scale = sq_value_scale(&bounds);
+        Ok(Arc::new(arrow_array::Float32Array::from_iter_values(
+            codes().map(|code| bounds.start as f32 + scale * f32::from(code)),
+        )))
+    }
+
     type DistanceCalculator<'a> = SQDistCalculator<'a>;
 
     fn to_batches(&self) -> Result<impl Iterator<Item = RecordBatch>> {

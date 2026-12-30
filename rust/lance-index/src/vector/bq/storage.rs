@@ -3839,6 +3839,14 @@ fn accumulate_filtered_distances_into_heap(
 }
 
 impl VectorStore for RabitQuantizationStorage {
+    #[cfg(feature = "pipnn")]
+    fn pipnn_values(&self) -> Result<ArrayRef> {
+        let (scorer, rows) = self.pairs.as_deref().ok_or_else(|| {
+            Error::internal("PiPNN needs RaBitQ rows staged with the partition centroid")
+        })?;
+        scorer.reconstruct(rows)
+    }
+
     type DistanceCalculator<'a> = RabitDistCalculator<'a>;
 
     fn as_any(&self) -> &dyn std::any::Any {

@@ -223,7 +223,16 @@ impl Default for HnswBuildParams {
 }
 
 impl HnswBuildParams {
+    // Persisting the existing single-level setting also selects the builder on
+    // append and retrain, without adding a file-format or binding parameter.
+    fn uses_pipnn(&self) -> bool {
+        cfg!(feature = "pipnn") && self.max_level == 1
+    }
+
     /// The maximum level of the graph.
+    /// With the optional `pipnn` feature, setting this to 1 selects DiskANN
+    /// PiPNN for this index, including subsequent segment builds.
+    /// The degree limit is `2 * m`. PiPNN does not use `ef_construction`.
     /// The default value is `7`.
     pub fn max_level(mut self, max_level: u16) -> Self {
         self.max_level = max_level;
@@ -2002,6 +2011,10 @@ impl IvfSubIndex for HNSW {
         Self::QueryParams::from_query(query, dist_q_c, beam_floor)
     }
 
+    fn reuse_graphs(params: &Self::BuildParams) -> bool {
+        !params.uses_pipnn()
+    }
+
     fn empty_partition_metadata(build_params: Option<&Self::BuildParams>) -> Option<String> {
         let params = build_params.cloned().unwrap_or_default();
         let max_level = params.max_level;
@@ -2277,6 +2290,10 @@ impl IvfSubIndex for HNSW {
         Self: Sized,
     {
         params.validate()?;
+        #[cfg(feature = "pipnn")]
+        if params.uses_pipnn() && storage.len() > 1 {
+            return super::pipnn::build(storage, params);
+        }
         let builder = HnswBuilder::with_params(params, storage);
 
         log::debug!(

@@ -102,6 +102,28 @@ impl RQPairScorer {
         })
     }
 
+    /// Decode the same staged rows used for edge distances. The common
+    /// centroid cancels for L2, but is required for dot and cosine.
+    #[cfg(feature = "pipnn")]
+    pub(super) fn reconstruct(&self, rows: &RecordBatch) -> Result<ArrayRef> {
+        let kernel = self.kernel(rows, rows)?;
+        let bias = ((1_u32 << self.bits) - 1) as f32 * 0.5;
+        let mut values = Vec::with_capacity(rows.num_rows() * self.dim);
+        for (i, scale) in kernel.anchor.scales.iter().enumerate() {
+            for d in 0..self.dim {
+                let code = match &kernel.codes {
+                    RQCodes::Signs { anchor, .. } => {
+                        ((anchor[i * self.words() + d / 64] >> (d % 64)) & 1) as f32
+                    }
+                    RQCodes::U8 { anchor, .. } => f32::from(anchor[i * self.dim + d]),
+                    RQCodes::U16 { anchor, .. } => f32::from(anchor[i * self.dim + d]),
+                };
+                values.push(self.centroid.get(d).copied().unwrap_or(0.0) + scale * (code - bias));
+            }
+        }
+        Ok(Arc::new(Float32Array::from(values)))
+    }
+
     fn words(&self) -> usize {
         self.dim.div_ceil(64)
     }
@@ -1505,6 +1527,21 @@ mod tests {
                 _ => DataType::UInt16,
             }
         );
+        #[cfg(feature = "pipnn")]
+        {
+            let decoded = scorer.reconstruct(&head).unwrap();
+            let values = decoded.as_primitive::<Float32Type>().values();
+            for (row, expected) in values.chunks_exact(dim).zip(&exact) {
+                for (d, &value) in row.iter().enumerate() {
+                    let center = if metric == DistanceType::L2 {
+                        centroid[d]
+                    } else {
+                        0.0
+                    };
+                    assert_eq!(f64::from(value + center), expected[d]);
+                }
+            }
+        }
         let same = scorer.kernel(&head, &head).unwrap();
         let later = scorer.kernel(&head, &tail).unwrap();
         let portable = [

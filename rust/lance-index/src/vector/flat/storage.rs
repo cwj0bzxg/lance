@@ -441,6 +441,17 @@ impl FlatBinStorage {
 }
 
 impl VectorStore for FlatBinStorage {
+    // Squared L2 on individual bits is exactly Hamming distance. Only the
+    // temporary build input expands; the search store stays packed.
+    #[cfg(feature = "pipnn")]
+    fn pipnn_values(&self) -> Result<ArrayRef> {
+        let bytes = self.calc_values().as_primitive::<UInt8Type>().values();
+        let bits = bytes
+            .iter()
+            .flat_map(|byte| (0..8).map(move |bit| (byte >> bit) & 1));
+        Ok(Arc::new(arrow_array::UInt8Array::from_iter_values(bits)))
+    }
+
     type DistanceCalculator<'a> = FlatDistanceCal<'a, UInt8Type>;
 
     fn to_batches(&self) -> Result<impl Iterator<Item = RecordBatch>> {
