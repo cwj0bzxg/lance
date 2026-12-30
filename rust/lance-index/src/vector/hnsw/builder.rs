@@ -437,6 +437,61 @@ impl HNSW {
         Ok(results)
     }
 
+    /// Import a single-level directed graph in storage order.
+    ///
+    /// Each row contains at most `2 * m` distinct storage positions, excluding
+    /// itself. The entry point is also a storage position. Recompute distances
+    /// using the store and repair unreachable nodes as in the native builder.
+    /// Repair can add one outgoing edge per anchor.
+    pub fn from_level0_adjacency(
+        storage: &impl VectorStore,
+        params: HnswBuildParams,
+        entry_point: u32,
+        adjacency: &[impl AsRef<[u32]> + Sync],
+    ) -> Result<Self> {
+        params.validate()?;
+        let len = storage.len();
+        if len > u32::MAX as usize {
+            return Err(Error::invalid_input("Graph positions must fit in u32"));
+        }
+        if params.max_level != 1 || len != adjacency.len() || entry_point as usize >= len {
+            return Err(Error::invalid_input(format!(
+                "Expected a single level, {len} rows and a valid entry point, got {} levels, {} rows and entry {entry_point}",
+                params.max_level,
+                adjacency.len()
+            )));
+        }
+        let limit = 2 * params.m;
+        let mut builder = HnswBuilder::with_params(params, storage);
+        builder.entry_point = entry_point;
+        adjacency.par_iter().enumerate().try_for_each(|(id, row)| {
+            let row = row.as_ref();
+            if row.len() > limit {
+                return Err(Error::invalid_input(format!(
+                    "Row {id} exceeds degree limit {limit}"
+                )));
+            }
+            let mut node = builder.nodes[id].write().unwrap();
+            let calc = storage.dist_calculator_from_id(id as u32);
+            let ranked = &mut node.level_neighbors_ranked[0];
+            ranked.reserve(row.len());
+            for (i, &other) in row.iter().enumerate() {
+                if other as usize >= len || other as usize == id || row[..i].contains(&other) {
+                    return Err(Error::invalid_input(format!(
+                        "Invalid or duplicate edge {id} -> {other}"
+                    )));
+                }
+                ranked.push(OrderedNode::new(other, calc.distance(other).into()));
+            }
+            ranked.sort_unstable();
+            node.update_from_ranked_neighbors(0);
+            Ok(())
+        })?;
+        builder.level_count[0].store(len, Ordering::Relaxed);
+        builder.connect_stranded_nodes(storage);
+        Ok(builder.finish())
+    }
+
     /// Construct an HNSW from its constituent parts. Used by the online
     /// builder when finalizing.
     pub(crate) fn from_parts(
@@ -3089,6 +3144,31 @@ mod tests {
             error.to_string().contains(expected_message),
             "unexpected error: {error}"
         );
+    }
+
+    #[test]
+    fn import_level0_adjacency() {
+        let values = Float32Array::from(vec![0.0, 1.0, 2.0, 3.0]);
+        let vectors = FixedSizeListArray::try_new_from_values(values, 1).unwrap();
+        let store = FlatFloatStorage::new(vectors, DistanceType::L2);
+        let params = HnswBuildParams::default().max_level(1);
+        let import = |entry, rows: &[Vec<u32>]| {
+            HNSW::from_level0_adjacency(&store, params.clone(), entry, rows)
+        };
+        let mut rows = [vec![1], vec![0], vec![3], vec![2]];
+        let graph = import(2, &rows).unwrap();
+        assert_all_reachable_on_level0(&graph);
+        let loaded = HNSW::load(graph.to_batch().unwrap()).unwrap();
+        assert_eq!(loaded.entry_point(), 2);
+        assert_eq!(loaded.num_nodes(0), 4);
+        assert_eq!(loaded.neighbors_at(0, 0), vec![1]);
+        assert!(import(4, &rows).is_err());
+        assert!(import(0, &rows[..3]).is_err());
+        assert!(HNSW::from_level0_adjacency(&store, HnswBuildParams::default(), 0, &rows).is_err());
+        for invalid in [vec![4], vec![1, 1], vec![0], vec![1; 2 * params.m + 1]] {
+            rows[0] = invalid;
+            assert!(import(0, &rows).is_err());
+        }
     }
 
     /// Every node must have a level-0 path from the entry point, which is what
